@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import AuthContext, get_auth_context
 from app.database import get_db
-from app.errors import NotFoundError
+from app.errors import ForbiddenError, NotFoundError
 from app.models import AnalysisRun, Branch, Commit, Finding, Repository
 from app.schemas import (
     AnalysisRunOut,
@@ -17,6 +17,7 @@ from app.schemas import (
     RepositoryUpdateRequest,
 )
 from app.services.github import connect_repository, disconnect_repository
+from app.services.reports import latest_analysis_ids_for_repo
 
 router = APIRouter(prefix="/v1/repositories", tags=["repositories"])
 
@@ -52,14 +53,17 @@ def serialize_repo(db: Session, repo: Repository) -> RepositoryOut:
         .order_by(desc(AnalysisRun.created_at))
         .limit(1)
     )
+    latest_ids = latest_analysis_ids_for_repo(db, repo.id)
     open_findings = (
         db.scalar(
-            select(func.count(Finding.id))
-            .join(AnalysisRun, Finding.analysis_id == AnalysisRun.id)
-            .join(Commit, AnalysisRun.commit_id == Commit.id)
-            .where(Commit.repository_id == repo.id, Finding.review_status == "open")
+            select(func.count(Finding.id)).where(
+                Finding.analysis_id.in_(latest_ids),
+                Finding.review_status == "open",
+            )
         )
         or 0
+        if latest_ids
+        else 0
     )
     branches = list(db.scalars(select(Branch).where(Branch.repository_id == repo.id).order_by(Branch.name)))
     return RepositoryOut(
@@ -114,6 +118,8 @@ def connect_repo_endpoint(
     db: Session = Depends(get_db),
     auth: AuthContext = Depends(get_auth_context),
 ) -> RepositoryOut:
+    if not auth.allow_all:
+        raise ForbiddenError("Only full-access tokens can connect repositories.")
     repo = connect_repository(
         db,
         owner=body.owner,
@@ -124,8 +130,6 @@ def connect_repo_endpoint(
         monitored_branches=body.monitored_branches,
         sync_from_github=body.sync_from_github,
     )
-    if not auth.allow_all:
-        auth.allowed_repository_ids.add(repo.id)
     return serialize_repo(db, repo)
 
 

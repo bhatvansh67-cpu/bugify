@@ -193,7 +193,7 @@ class HttpxGitHubAdapter(GitHubAdapter):
 def verify_webhook_signature(payload_body: bytes, signature_header: str | None, secret: str) -> bool:
     """Verify GitHub X-Hub-Signature-256 HMAC signature."""
     if not secret:
-        return True
+        return False
     if not signature_header or not signature_header.startswith("sha256="):
         return False
     expected = "sha256=" + hmac.new(secret.encode("utf-8"), payload_body, hashlib.sha256).hexdigest()
@@ -610,6 +610,17 @@ def detect_language(path: str) -> str:
 
 
 _MAX_ARTIFACT_ENTRY_BYTES = 10 * 1024 * 1024  # 10 MB per file guard against zip bombs
+_MAX_ARTIFACT_TOTAL_BYTES = 50 * 1024 * 1024  # 50 MB total uncompressed guard across all entries
+
+
+def _read_zip_entry_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) -> bytes | None:
+    if limit <= 0:
+        return None
+    with zf.open(info) as fp:
+        data = fp.read(limit + 1)
+    if len(data) > limit:
+        return None
+    return data
 
 
 def _parse_test_results_from_zip(zip_bytes: bytes) -> list[dict[str, Any]]:
@@ -617,20 +628,30 @@ def _parse_test_results_from_zip(zip_bytes: bytes) -> list[dict[str, Any]]:
     from app.services.regression import parse_junit_xml
 
     parsed: list[dict[str, Any]] = []
+    remaining = _MAX_ARTIFACT_TOTAL_BYTES
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
         for info in zf.infolist():
+            if remaining <= 0:
+                break
             if info.is_dir() or info.file_size > _MAX_ARTIFACT_ENTRY_BYTES:
                 continue
             name = info.filename.lower()
+            if not (name.endswith(".xml") or name.endswith(".json")):
+                continue
+            entry_limit = min(_MAX_ARTIFACT_ENTRY_BYTES, remaining)
+            raw = _read_zip_entry_bounded(zf, info, entry_limit)
+            if raw is None:
+                continue
+            remaining -= len(raw)
+            text = raw.decode("utf-8", errors="replace")
             if name.endswith(".xml"):
                 try:
-                    text = zf.read(info).decode("utf-8", errors="replace")
                     parsed.extend(parse_junit_xml(text))
                 except Exception:
                     continue
-            elif name.endswith(".json"):
+            else:
                 try:
-                    data = json.loads(zf.read(info).decode("utf-8", errors="replace"))
+                    data = json.loads(text)
                     items = data.get("results") if isinstance(data, dict) else data
                     if isinstance(items, list):
                         for item in items:
