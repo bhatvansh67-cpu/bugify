@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  backend-and-mcp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Python dependencies
+        run: pip install -r services/backend/requirements.txt
+      - name: Run SQLite migrations & pytest suite
+        run: |
+          alembic -c services/backend/alembic.ini -x db_url=sqlite:///./ci_test.db upgrade head
+          pytest tests/integration/ -v
+
+  postgres-valkey-smoke:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: bugify_ci
+          POSTGRES_USER: bugify
+          POSTGRES_PASSWORD: bugify_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bugify -d bugify_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://bugify:bugify_ci_password@localhost:5432/bugify_ci
+      REDIS_URL: redis://localhost:6379/0
+      CELERY_BROKER_URL: redis://localhost:6379/0
+      CELERY_RESULT_BACKEND: redis://localhost:6379/1
+      CELERY_TASK_ALWAYS_EAGER: "false"
+      LLM_PROVIDER: ollama
+      LLM_BASE_URL: http://localhost:11434
+      LLM_MODEL: qwen2.5-coder:3b
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Python dependencies
+        run: pip install -r services/backend/requirements.txt
+      - name: Verify Alembic upgrade/downgrade/upgrade on PostgreSQL 16
+        run: |
+          alembic -c services/backend/alembic.ini upgrade head
+          alembic -c services/backend/alembic.ini downgrade base
+          alembic -c services/backend/alembic.ini upgrade head
+      - name: Verify Celery worker round-trip & retries via Valkey 8
+        run: |
+          PYTHONPATH=services/backend:services celery -A worker.celery_app:celery_app worker --loglevel=info --concurrency=1 --queues=ingestion,analysis,ai --detach --pidfile=/tmp/celery.pid
+          sleep 3
+          python -c "import sys; sys.path.insert(0,'services/backend'); sys.path.insert(0,'services'); from worker.tasks import ping; r = ping.delay('ci-valkey'); res = r.get(timeout=20); assert res['status'] == 'ok', res; print(res)"
+          kill $(cat /tmp/celery.pid) || true
+
+  ollama-smoke:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Python dependencies
+        run: pip install -r services/backend/requirements.txt
+      - name: Install & start Ollama with qwen2.5-coder:1.5b (CPU smoke)
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          ollama serve > /tmp/ollama.log 2>&1 &
+          sleep 3
+          ollama pull qwen2.5-coder:1.5b
+      - name: Run live Ollama smoke test
+        env:
+          RUN_LIVE_OLLAMA_TESTS: "1"
+          LLM_BASE_URL: http://localhost:11434
+          LLM_MODEL: qwen2.5-coder:1.5b
+        run: pytest tests/integration/test_local_ai.py -k live -v
+
+  dashboard:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  vscode-extension:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/vscode-extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run compile
+      - run: npm test

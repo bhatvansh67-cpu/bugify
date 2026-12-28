@@ -1,0 +1,161 @@
+name: bugify
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: bugify
+      POSTGRES_USER: bugify
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bugify}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bugify -d bugify"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Valkey (BSD-3-Clause) is a wire-compatible open-source broker drop-in for Redis
+  valkey:
+    image: valkey/valkey:8-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - valkey_data:/data
+    command: ["valkey-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Optional local self-hosted LLM runtime (no weights baked in; pull model explicitly).
+  # Start with: docker compose --profile local-ai up -d ollama
+  # Then pull model: docker compose exec ollama ollama pull qwen2.5-coder:3b
+  ollama:
+    image: ollama/ollama:latest
+    profiles:
+      - local-ai
+    volumes:
+      - ollama_data:/root/.ollama
+    expose:
+      - "11434"
+    # Kept private to the Compose network by default. To expose on localhost only, uncomment:
+    # ports:
+    #   - "127.0.0.1:11434:11434"
+    # Optional NVIDIA GPU acceleration (requires NVIDIA Container Toolkit):
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: services/backend/Dockerfile
+    env_file:
+      - .env.example
+    environment:
+      DATABASE_URL: postgresql+psycopg://bugify:${POSTGRES_PASSWORD:-bugify}@postgres:5432/bugify
+      REDIS_URL: redis://valkey:6379/0
+      CELERY_BROKER_URL: redis://valkey:6379/0
+      CELERY_RESULT_BACKEND: redis://valkey:6379/1
+      CELERY_TASK_ALWAYS_EAGER: "false"
+      CORS_ORIGINS: http://localhost:3000
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://ollama:11434}
+      LLM_MODEL: ${LLM_MODEL:-qwen2.5-coder:3b}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-120}
+      LLM_MAX_CONCURRENCY: ${LLM_MAX_CONCURRENCY:-1}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.1}
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    command: >
+      sh -c "alembic -c services/backend/alembic.ini upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --app-dir services/backend"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  worker:
+    build:
+      context: .
+      dockerfile: services/worker/Dockerfile
+    env_file:
+      - .env.example
+    environment:
+      DATABASE_URL: postgresql+psycopg://bugify:${POSTGRES_PASSWORD:-bugify}@postgres:5432/bugify
+      REDIS_URL: redis://valkey:6379/0
+      CELERY_BROKER_URL: redis://valkey:6379/0
+      CELERY_RESULT_BACKEND: redis://valkey:6379/1
+      CELERY_TASK_ALWAYS_EAGER: "false"
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://ollama:11434}
+      LLM_MODEL: ${LLM_MODEL:-qwen2.5-coder:3b}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-120}
+      LLM_MAX_CONCURRENCY: ${LLM_MAX_CONCURRENCY:-1}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.1}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    command: celery -A worker.celery_app:celery_app worker --loglevel=info --concurrency=1 --queues=ingestion,analysis,ai
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: apps/dashboard/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  mcp:
+    build:
+      context: .
+      dockerfile: services/mcp/Dockerfile
+    env_file:
+      - .env.example
+    environment:
+      DATABASE_URL: postgresql+psycopg://bugify:${POSTGRES_PASSWORD:-bugify}@postgres:5432/bugify
+      REDIS_URL: redis://valkey:6379/0
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://ollama:11434}
+      LLM_MODEL: ${LLM_MODEL:-qwen2.5-coder:3b}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    stdin_open: true
+    tty: false
+    profiles:
+      - mcp
+
+volumes:
+  postgres_data:
+  valkey_data:
+  ollama_data:

@@ -1,0 +1,98 @@
+{
+  "name": "bugify-vscode",
+  "displayName": "Bugify Repository Intelligence",
+  "description": "View code quality findings, test regressions, and evidence-grounded explanations inside VS Code.",
+  "version": "0.1.0",
+  "publisher": "bugify",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": ["Linters", "Other"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "bugify.connect",
+        "title": "Repository Intelligence: Connect"
+      },
+      {
+        "command": "bugify.refreshFindings",
+        "title": "Repository Intelligence: Refresh Findings"
+      },
+      {
+        "command": "bugify.showRegressions",
+        "title": "Repository Intelligence: Show Regressions"
+      },
+      {
+        "command": "bugify.openDashboard",
+        "title": "Repository Intelligence: Open Dashboard"
+      },
+      {
+        "command": "bugify.explainFinding",
+        "title": "Repository Intelligence: Explain Finding"
+      },
+      {
+        "command": "bugify.openFindingLocation",
+        "title": "Repository Intelligence: Open File Location"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "bugify-explorer",
+          "title": "Repository Intelligence",
+          "icon": "$(bug)"
+        }
+      ]
+    },
+    "views": {
+      "bugify-explorer": [
+        {
+          "id": "bugifyFindings",
+          "name": "Findings"
+        },
+        {
+          "id": "bugifyRegressions",
+          "name": "Regressions"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Bugify Repository Intelligence",
+      "properties": {
+        "bugify.apiUrl": {
+          "type": "string",
+          "default": "http://localhost:8000",
+          "description": "Base URL of the Bugify FastAPI backend."
+        },
+        "bugify.dashboardUrl": {
+          "type": "string",
+          "default": "http://localhost:3000",
+          "description": "Base URL of the Bugify web dashboard."
+        },
+        "bugify.repositoryId": {
+          "type": "string",
+          "default": "",
+          "description": "Connected Bugify repository UUID."
+        },
+        "bugify.apiKey": {
+          "type": "string",
+          "default": "",
+          "description": "Optional API key for authenticating against Bugify."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.90.0",
+    "typescript": "^5.7.2"
+  }
+}

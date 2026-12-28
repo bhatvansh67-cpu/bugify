@@ -1,0 +1,1 @@
+"""Bugify MCP Server package."""

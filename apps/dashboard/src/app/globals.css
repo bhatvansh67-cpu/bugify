@@ -1,0 +1,109 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #ffffff;
+  --bg-elevated: #fcfcfc;
+  --surface: #ffffff;
+  --surface-subtle: #fafafa;
+  --surface-hover: #f4f4f5;
+  --fg: #171717;
+  --fg-secondary: #404040;
+  --fg-muted: #666666;
+  --border: #eaeaea;
+  --border-subtle: #f0f0f0;
+  --border-strong: #d4d4d4;
+  --accent: #0068d6;
+  --accent-fg: #ffffff;
+  --success: #067647;
+  --success-bg: #ecfdf3;
+  --warning: #b54708;
+  --warning-bg: #fffaeb;
+  --danger: #b42318;
+  --danger-bg: #fef3f2;
+  --diff-add-bg: #ecfdf3;
+  --diff-add-fg: #065f46;
+  --diff-del-bg: #fef3f2;
+  --diff-del-fg: #991b1b;
+  --diff-hunk-bg: #f4f4f5;
+  --header-height: 48px;
+}
+
+.dark {
+  --bg: #0a0a0a;
+  --bg-elevated: #0f0f0f;
+  --surface: #111111;
+  --surface-subtle: #161616;
+  --surface-hover: #1c1c1c;
+  --fg: #ededed;
+  --fg-secondary: #d4d4d4;
+  --fg-muted: #999999;
+  --border: #242424;
+  --border-subtle: #1c1c1c;
+  --border-strong: #363636;
+  --accent: #4c9aff;
+  --accent-fg: #0a0a0a;
+  --success: #4ade80;
+  --success-bg: #062516;
+  --warning: #fbbf24;
+  --warning-bg: #271a04;
+  --danger: #f87171;
+  --danger-bg: #290b0b;
+  --diff-add-bg: #052014;
+  --diff-add-fg: #86efac;
+  --diff-del-bg: #260a0a;
+  --diff-del-fg: #fca5a5;
+  --diff-hunk-bg: #171717;
+}
+
+@layer base {
+  html {
+    scroll-padding-top: calc(var(--header-height) + 16px);
+  }
+
+  html,
+  body {
+    background-color: var(--bg);
+    color: var(--fg);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle developer-tool scrollbars for code diffs and tables */
+.dev-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.dev-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.dev-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: 4px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
