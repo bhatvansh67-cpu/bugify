@@ -10,6 +10,22 @@ from sqlalchemy.orm import Session
 from app.models import AnalysisRun, Commit, Comparison, Finding, Repository
 
 
+def latest_analysis_ids_for_repo(db: Session, repository_id: str, branch: str | None = None) -> list[str]:
+    """Return the newest AnalysisRun id for each commit in a repository."""
+    stmt = (
+        select(AnalysisRun.commit_id, AnalysisRun.id)
+        .join(Commit, AnalysisRun.commit_id == Commit.id)
+        .where(Commit.repository_id == repository_id)
+        .order_by(AnalysisRun.created_at.asc(), AnalysisRun.attempt.asc())
+    )
+    if branch:
+        stmt = stmt.where(Commit.branch_name == branch)
+    latest: dict[str, str] = {}
+    for commit_id, analysis_id in db.execute(stmt):
+        latest[commit_id] = analysis_id
+    return list(latest.values())
+
+
 def generate_repository_report(
     db: Session,
     *,
@@ -104,7 +120,7 @@ def generate_repository_report(
     )
     regression_history: list[dict[str, Any]] = []
     for comp in comparisons:
-        if commit_ids and comp.current_commit_id not in commit_ids:
+        if comp.current_commit_id not in commit_ids:
             continue
         summary = comp.result_summary or {}
         if summary.get("regressions", 0) > 0 or summary.get("uncertain"):

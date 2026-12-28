@@ -18,6 +18,77 @@ export interface DiffInput {
   footer?: React.ReactNode;
 }
 
+interface SplitCell {
+  num: number | null;
+  text: string;
+  kind: "ctx" | "del" | "add" | "empty" | "hunk";
+}
+
+function buildSplitRows(diff: DiffInput): Array<{ left: SplitCell; right: SplitCell }> {
+  if (!diff.patch) {
+    const lines = (diff.current_content ?? diff.baseline_content ?? "").split("\n");
+    return lines.map((text, idx) => ({
+      left: { num: idx + 1, text, kind: "ctx" },
+      right: { num: idx + 1, text, kind: "ctx" },
+    }));
+  }
+
+  const rows: Array<{ left: SplitCell; right: SplitCell }> = [];
+  let leftLine = 1;
+  let rightLine = 1;
+  let pendingDel: SplitCell[] = [];
+  let pendingAdd: SplitCell[] = [];
+
+  const flushPending = () => {
+    const count = Math.max(pendingDel.length, pendingAdd.length);
+    for (let i = 0; i < count; i++) {
+      rows.push({
+        left: pendingDel[i] ?? { num: null, text: "", kind: "empty" },
+        right: pendingAdd[i] ?? { num: null, text: "", kind: "empty" },
+      });
+    }
+    pendingDel = [];
+    pendingAdd = [];
+  };
+
+  for (const line of diff.patch.split("\n")) {
+    if (line.startsWith("---") || line.startsWith("+++")) continue;
+    if (line.startsWith("@@")) {
+      flushPending();
+      const match = /@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      if (match) {
+        leftLine = Number(match[1]);
+        rightLine = Number(match[2]);
+      }
+      rows.push({
+        left: { num: null, text: line, kind: "hunk" },
+        right: { num: null, text: "", kind: "hunk" },
+      });
+    } else if (line.startsWith("-")) {
+      pendingDel.push({ num: leftLine++, text: line.slice(1), kind: "del" });
+    } else if (line.startsWith("+")) {
+      pendingAdd.push({ num: rightLine++, text: line.slice(1), kind: "add" });
+    } else {
+      flushPending();
+      const text = line.startsWith(" ") ? line.slice(1) : line;
+      rows.push({
+        left: { num: leftLine++, text, kind: "ctx" },
+        right: { num: rightLine++, text, kind: "ctx" },
+      });
+    }
+  }
+  flushPending();
+  return rows;
+}
+
+function splitCellClass(kind: SplitCell["kind"]): string {
+  if (kind === "del") return "bg-diff-del-bg text-diff-del-fg";
+  if (kind === "add") return "bg-diff-add-bg text-diff-add-fg";
+  if (kind === "hunk") return "bg-diff-hunk-bg text-fg-muted";
+  if (kind === "empty") return "bg-surface-subtle text-fg-muted";
+  return "text-fg-secondary";
+}
+
 export function CodeDiffViewer({ diff }: { diff: DiffInput }) {
   const canSplit =
     diff.baseline_content !== undefined &&
@@ -88,54 +159,33 @@ export function CodeDiffViewer({ diff }: { diff: DiffInput }) {
 
       {viewMode === "side-by-side" && canSplit ? (
         <div className="dev-scroll overflow-x-auto">
-          <div className="grid min-w-[680px] grid-cols-2 divide-x divide-border font-mono text-[12px] leading-[20px]">
-            {(() => {
-              const left = (diff.baseline_content || "").split("\n");
-              const right = (diff.current_content || "").split("\n");
-              const maxLen = Math.max(left.length, right.length);
-              return (
-                <>
-                  <div>
-                    <div className="border-b border-border bg-diff-hunk-bg px-3 py-1 text-[11px] text-fg-muted">
-                      Baseline{diff.baseline_hash ? ` · ${diff.baseline_hash}` : ""}
-                    </div>
-                    {Array.from({ length: maxLen }).map((_, i) => {
-                      const l = left[i] ?? "";
-                      const r = right[i] ?? "";
-                      const isDel = l !== r && l !== "";
-                      return (
-                        <div key={i} className={`flex px-2 ${isDel ? "bg-diff-del-bg text-diff-del-fg" : "text-fg-secondary"}`}>
-                          <span className="tabular-nums mr-2 w-7 shrink-0 select-none text-right text-[11px] opacity-45">
-                            {i + 1}
-                          </span>
-                          <span className="mr-1.5 w-3 shrink-0 select-none opacity-60">{isDel ? "-" : " "}</span>
-                          <span className="whitespace-pre">{l || " "}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div>
-                    <div className="border-b border-border bg-diff-hunk-bg px-3 py-1 text-[11px] text-fg-muted">
-                      Current{diff.current_hash ? ` · ${diff.current_hash}` : ""}
-                    </div>
-                    {Array.from({ length: maxLen }).map((_, i) => {
-                      const l = left[i] ?? "";
-                      const r = right[i] ?? "";
-                      const isAdd = l !== r && r !== "";
-                      return (
-                        <div key={i} className={`flex px-2 ${isAdd ? "bg-diff-add-bg text-diff-add-fg" : "text-fg-secondary"}`}>
-                          <span className="tabular-nums mr-2 w-7 shrink-0 select-none text-right text-[11px] opacity-45">
-                            {i + 1}
-                          </span>
-                          <span className="mr-1.5 w-3 shrink-0 select-none opacity-60">{isAdd ? "+" : " "}</span>
-                          <span className="whitespace-pre">{r || " "}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </>
-              );
-            })()}
+          <div className="min-w-[680px] font-mono text-[12px] leading-[20px]">
+            <div className="grid grid-cols-2 divide-x divide-border border-b border-border bg-diff-hunk-bg text-[11px] text-fg-muted">
+              <div className="px-3 py-1">Baseline{diff.baseline_hash ? ` · ${diff.baseline_hash}` : ""}</div>
+              <div className="px-3 py-1">Current{diff.current_hash ? ` · ${diff.current_hash}` : ""}</div>
+            </div>
+            {buildSplitRows(diff).map((row, idx) => (
+              <div key={idx} className="grid grid-cols-2 divide-x divide-border">
+                <div className={`flex px-2 ${splitCellClass(row.left.kind)}`}>
+                  <span className="tabular-nums mr-2 w-7 shrink-0 select-none text-right text-[11px] opacity-45">
+                    {row.left.num ?? ""}
+                  </span>
+                  <span className="mr-1.5 w-3 shrink-0 select-none opacity-60">
+                    {row.left.kind === "del" ? "-" : " "}
+                  </span>
+                  <span className="whitespace-pre">{row.left.text || " "}</span>
+                </div>
+                <div className={`flex px-2 ${splitCellClass(row.right.kind)}`}>
+                  <span className="tabular-nums mr-2 w-7 shrink-0 select-none text-right text-[11px] opacity-45">
+                    {row.right.num ?? ""}
+                  </span>
+                  <span className="mr-1.5 w-3 shrink-0 select-none opacity-60">
+                    {row.right.kind === "add" ? "+" : " "}
+                  </span>
+                  <span className="whitespace-pre">{row.right.text || " "}</span>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       ) : diff.patch ? (

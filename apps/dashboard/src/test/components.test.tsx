@@ -102,4 +102,22 @@ describe("Shared UI primitives", () => {
     expect(screen.getByText("-return 1")).toBeInTheDocument();
     expect(screen.getByText("+return 2")).toBeInTheDocument();
   });
+
+  it("aligns inserted lines in Split view without shifting following context", () => {
+    const { container } = render(
+      <CodeDiffViewer
+        diff={{
+          path: "src/shift.py",
+          status: "modified",
+          language: "python",
+          baseline_content: "a = 1\nb = 2",
+          current_content: "header = 0\na = 1\nb = 2",
+          patch: "@@ -1,2 +1,3 @@\n+header = 0\n a = 1\n b = 2",
+        }}
+      />
+    );
+    expect(container.querySelectorAll(".bg-diff-del-bg")).toHaveLength(0);
+    expect(container.querySelectorAll(".bg-diff-add-bg")).toHaveLength(1);
+    expect(screen.getAllByText("a = 1")).toHaveLength(2);
+  });
 });

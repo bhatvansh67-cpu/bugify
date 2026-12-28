@@ -25,7 +25,7 @@ from app.models import (
 )
 from app.ai import generate_explanation
 from app.services.regression import compare_commits
-from app.services.reports import generate_repository_report
+from app.services.reports import generate_repository_report, latest_analysis_ids_for_repo
 
 
 def list_repositories_tool(db: Session, auth: AuthContext) -> dict[str, Any]:
@@ -97,12 +97,10 @@ def list_findings_tool(
     repo = db.get(Repository, repository_id)
     if repo is None:
         raise NotFoundError("Repository", repository_id)
-    stmt = (
-        select(Finding)
-        .join(AnalysisRun, Finding.analysis_id == AnalysisRun.id)
-        .join(Commit, AnalysisRun.commit_id == Commit.id)
-        .where(Commit.repository_id == repository_id)
-    )
+    latest_ids = latest_analysis_ids_for_repo(db, repository_id)
+    if not latest_ids:
+        return {"status": "ok", "repository_id": repository_id, "count": 0, "findings": [], "limitations": []}
+    stmt = select(Finding).where(Finding.analysis_id.in_(latest_ids))
     if category:
         stmt = stmt.where(Finding.category == category)
     if review_status:

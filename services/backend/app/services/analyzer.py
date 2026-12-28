@@ -85,11 +85,14 @@ class SemgrepAdapter(AnalyzerAdapter):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             path_map: dict[str, str] = {}
+            root_resolved = root.resolve()
             for rev in analyzable:
-                target = root / rev.path
+                target = (root / rev.path).resolve()
+                if not target.is_relative_to(root_resolved):
+                    continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(rev.content or "", encoding="utf-8")
-                path_map[str(target.resolve())] = rev.path
+                path_map[str(target)] = rev.path
 
             cmd = [self._binary, "--config", "auto", "--json", "--quiet", str(root)]
             proc = subprocess.run(

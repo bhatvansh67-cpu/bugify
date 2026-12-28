@@ -156,6 +156,7 @@ def test_github_webhook_hmac_and_deduplication(db_session):
     sig = "sha256=" + hmac.new(b"secret123", payload, hashlib.sha256).hexdigest()
     assert verify_webhook_signature(payload, sig, "secret123") is True
     assert verify_webhook_signature(payload, "sha256=bad", "secret123") is False
+    assert verify_webhook_signature(payload, sig, "") is False
 
     repo = connect_repository(db_session, owner="acme", name="app", provider_repo_id="42", default_branch="main")
     push = {
@@ -457,11 +458,13 @@ def test_end_to_end_api_and_mcp_parity(client, db_session):
     assert rev.status_code == 200
     assert rev.json()["review_status"] == "confirmed"
 
-    # Manual reanalysis preserves previous run
+    # Manual reanalysis preserves previous run history without duplicating findings in API/MCP
+    findings_before_reanalysis = len(client.get(f"/v1/repositories/{repo_id}/findings").json()["items"])
     re_resp = client.post(f"/v1/commits/{c2_id}/analyses", json={"force": True})
     assert re_resp.status_code == 202
     detail = client.get(f"/v1/commits/{c2_id}").json()
     assert len(detail["analyses"]) == 2
+    assert len(client.get(f"/v1/repositories/{repo_id}/findings").json()["items"]) == findings_before_reanalysis
 
     # Explanation endpoint works deterministically when local Ollama runtime is offline
     exp = client.get(f"/v1/findings/{fid}/explanation")
@@ -511,3 +514,113 @@ def test_end_to_end_api_and_mcp_parity(client, db_session):
         json={"ref": "refs/heads/main", "repository": {"id": 555}, "commits": [{"id": "e" * 40, "message": "ignored"}]},
     )
     assert ev3.json()["status"] == "ignored"
+
+
+def test_must_fix_security_and_consistency_guards(client, db_session, monkeypatch):
+    import io
+    import zipfile
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+
+    from app.config import get_settings
+    from app.main import create_app
+    from app.models import FileRevision
+    from app.services import analyzer as analyzer_mod
+    from app.services import github as github_mod
+
+    # 1. SemgrepAdapter refuses path traversal and absolute paths
+    adapter = analyzer_mod.SemgrepAdapter()
+    adapter._binary = "fake-semgrep"
+    written: list[Path] = []
+
+    def fake_run(cmd, **_kwargs):
+        tmpdir = Path(cmd[-1])
+        written.extend(p for p in tmpdir.rglob("*") if p.is_file())
+        return SimpleNamespace(returncode=0, stdout='{"results": []}', stderr="")
+
+    monkeypatch.setattr(analyzer_mod.subprocess, "run", fake_run)
+    bad_files = [
+        FileRevision(path="../../escape.py", language="python", content="x = 1\n", content_hash="1"),
+        FileRevision(path="/tmp/abs_escape.py", language="python", content="x = 2\n", content_hash="2"),
+        FileRevision(path="safe/mod.py", language="python", content="x = 3\n", content_hash="3"),
+    ]
+    adapter.analyze_files(bad_files)
+    assert [p.name for p in written] == ["mod.py"]
+
+    # 2. Wildcard CORS never enables credentials
+    monkeypatch.setenv("CORS_ORIGINS", "")
+    get_settings.cache_clear()
+    try:
+        cors_app = create_app()
+        cors_resp = TestClient(cors_app).get("/health", headers={"Origin": "https://evil.example"})
+        assert cors_resp.headers.get("access-control-allow-credentials") != "true"
+    finally:
+        monkeypatch.delenv("CORS_ORIGINS", raising=False)
+        get_settings.cache_clear()
+
+    # 3. Production webhook without secret fails closed; /v1/ai/status & /connect enforce auth
+    scope = AccessScope(
+        name="scoped-token",
+        token_hash=hash_token("scoped-secret"),
+        allow_all=False,
+        allowed_repository_ids=[],
+        is_active=True,
+    )
+    db_session.add(scope)
+    db_session.commit()
+
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "")
+    monkeypatch.setenv("AUTH_REQUIRED", "true")
+    get_settings.cache_clear()
+    try:
+        wh = client.post(
+            "/v1/events/github",
+            headers={"X-GitHub-Event": "push", "X-GitHub-Delivery": "prod-1"},
+            json={"ref": "refs/heads/main", "repository": {"id": 1}, "commits": []},
+        )
+        assert wh.status_code == 401
+        assert client.get("/v1/ai/status").status_code == 401
+        assert (
+            client.post(
+                "/v1/repositories/connect",
+                headers={"Authorization": "Bearer scoped-secret"},
+                json={"owner": "acme", "name": "blocked"},
+            ).status_code
+            == 403
+        )
+    finally:
+        monkeypatch.delenv("APP_ENV", raising=False)
+        monkeypatch.delenv("GITHUB_WEBHOOK_SECRET", raising=False)
+        monkeypatch.delenv("AUTH_REQUIRED", raising=False)
+        get_settings.cache_clear()
+
+    # 4. JUnit upload triggers regression detection & empty report filter returns 0 regressions
+    repo = connect_repository(db_session, owner="acme", name="junit-co", provider_repo_id="808", default_branch="main")
+    now = datetime.now(timezone.utc)
+    c1 = Commit(repository_id=repo.id, branch_name="main", sha="1" * 40, parent_shas=[], author_name="A", author_email="", message="base", committed_at=now - timedelta(hours=1))
+    c2 = Commit(repository_id=repo.id, branch_name="main", sha="2" * 40, parent_shas=["1" * 40], author_name="A", author_email="", message="curr", committed_at=now)
+    db_session.add_all([c1, c2])
+    db_session.commit()
+
+    pass_xml = '<testsuite><testcase classname="t" name="case1" time="0.01"/></testsuite>'
+    fail_xml = '<testsuite><testcase classname="t" name="case1" time="0.01"><failure message="boom"/></testcase></testsuite>'
+    assert client.post(f"/v1/commits/{c1.id}/tests/junit?provider_run_id=j1", content=pass_xml).status_code == 201
+    assert client.post(f"/v1/commits/{c2.id}/tests/junit?provider_run_id=j2", content=fail_xml).status_code == 201
+
+    regs = client.get(f"/v1/repositories/{repo.id}/regressions").json()
+    assert len(regs) == 1
+    assert regs[0]["result_summary"]["regressions"] == 1
+
+    empty_rep = client.get(f"/v1/repositories/{repo.id}/reports?contributor=NobodyHere").json()
+    assert empty_rep["total_commits"] == 0
+    assert empty_rep["regression_history"] == []
+
+    # 5. ZIP total uncompressed budget stops multi-entry expansion
+    monkeypatch.setattr(github_mod, "_MAX_ARTIFACT_TOTAL_BYTES", 500)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for idx in range(5):
+            zf.writestr(f"r{idx}.json", json.dumps({"results": [{"stable_test_id": f"t::x{idx}", "outcome": "passed", "failure_summary": "a" * 200}]}))
+    parsed_zip = github_mod._parse_test_results_from_zip(buf.getvalue())
+    assert len(parsed_zip) < 5

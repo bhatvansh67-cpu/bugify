@@ -65,7 +65,7 @@ from app.services.regression import (
     parse_junit_xml,
     select_baseline_commit,
 )
-from app.services.reports import generate_repository_report
+from app.services.reports import generate_repository_report, latest_analysis_ids_for_repo
 
 router = APIRouter(prefix="/v1", tags=["intelligence"])
 
@@ -496,6 +496,10 @@ async def import_commit_junit(
     except Exception as exc:
         raise AppError("invalid_junit", f"Could not parse JUnit XML: {exc}", status_code=400) from exc
     run = import_test_run(db, commit=commit, provider_run_id=provider_run_id, attempt=attempt, results=parsed)
+    baseline = select_baseline_commit(db, commit)
+    if baseline is not None:
+        comp = compare_commits(db, baseline_commit=baseline, current_commit=commit, persist=True)
+        compute_origin_candidates_for_comparison(db, comp)
     return _serialize_test_run(run)
 
 
@@ -516,14 +520,10 @@ def list_repository_findings(
     auth: AuthContext = Depends(get_auth_context),
 ) -> PaginatedResponse:
     auth.require_repo(repository_id)
-    stmt = (
-        select(Finding)
-        .join(AnalysisRun, Finding.analysis_id == AnalysisRun.id)
-        .join(Commit, AnalysisRun.commit_id == Commit.id)
-        .where(Commit.repository_id == repository_id)
-    )
-    if branch:
-        stmt = stmt.where(Commit.branch_name == branch)
+    latest_ids = latest_analysis_ids_for_repo(db, repository_id, branch=branch)
+    if not latest_ids:
+        return PaginatedResponse(items=[], total=0, page=page, page_size=page_size)
+    stmt = select(Finding).where(Finding.analysis_id.in_(latest_ids))
     if category:
         stmt = stmt.where(Finding.category == category)
     if priority:
@@ -728,7 +728,10 @@ def get_repository_report(
 
 
 @router.get("/ai/status", tags=["ai"])
-def ai_runtime_status(db: Session = Depends(get_db)) -> dict[str, Any]:
+def ai_runtime_status(
+    db: Session = Depends(get_db),
+    _auth: AuthContext = Depends(get_auth_context),
+) -> dict[str, Any]:
     """Return local LLM runtime health, configured model, and last inference status (no secrets)."""
     return get_ai_status(db=db)
 
@@ -746,7 +749,7 @@ async def github_webhook(
 ) -> dict[str, Any]:
     raw_body = await request.body()
     settings = get_settings()
-    if settings.github_webhook_secret and not verify_webhook_signature(
+    if (settings.github_webhook_secret or settings.app_env != "development") and not verify_webhook_signature(
         raw_body, x_hub_signature_256, settings.github_webhook_secret
     ):
         raise UnauthorizedError("Invalid GitHub webhook HMAC signature.")
